@@ -61,7 +61,9 @@ def acquisition_window(
     offset = ((plan_date - ref_start.date()).days - NISAR_PLAN_PHASE_DAYS) % (
         NISAR_REPEAT_DAYS
     )
-    day_shift = offset - NISAR_REPEAT_DAYS if offset > NISAR_REPEAT_DAYS // 2 else offset
+    day_shift = (
+        offset - NISAR_REPEAT_DAYS if offset > NISAR_REPEAT_DAYS // 2 else offset
+    )
     delta = timedelta(days=(plan_date - ref_start.date()).days - day_shift)
     return ref_start + delta, ref_end + delta
 
