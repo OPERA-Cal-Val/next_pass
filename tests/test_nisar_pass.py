@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import zipfile
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
 from tests.helpers import FakeFrame, FakePolygon
@@ -238,65 +238,73 @@ def test_next_nisar_pass_groups_by_best_overlap(monkeypatch):
     result = nisar_pass.next_nisar_pass(FakePolygon("aoi"), 13)
 
     assert result["next_collect_info"].startswith("table")
-    assert "±20-40 minutes accuracy" in result["next_collect_info"]
+    assert "NISAR observation plan" in result["next_collect_info"]
     assert result["intersection_pct"] == [90.0]
 
 
-def test_estimate_nisar_overpass_time_western_descending_rolls_forward_one_day():
-    """Los Angeles descending: 6 PM local ≈ 01:52 UTC on the following day.
+# Real startET/endET values from the ROP358 plan.
+LA_T13_F71 = (726072012.4724166, 726072048.21151)  # 2023-01-04 02:39:08 UTC
+T69_F84 = (726408060.3561207, 726408095.8144083)  # 2023-01-07 23:59:56 UTC
 
-    Regression guard: the old implementation used `% 24` + `.replace(hour=...)`
-    which produced 02:00 UTC on the SAME day for LA descending — off by 24 hours
-    and causing tide lookups to fetch the wrong day.
+
+def test_et_to_utc_converts_j2000_tdb_seconds():
+    assert nisar_pass.et_to_utc(0.0) == datetime(
+        2000, 1, 1, 11, 58, 55, 816000, tzinfo=UTC
+    )
+    start = nisar_pass.et_to_utc(LA_T13_F71[0])
+    assert start.isoformat(timespec="seconds") == "2023-01-04T02:39:08+00:00"
+
+
+def test_acquisition_window_keeps_plan_utc_date():
+    """LA descending, plan date Nov 30: the real pass was ~02:41 UTC on Nov 30."""
+    ref_start, ref_end = map(nisar_pass.et_to_utc, LA_T13_F71)
+
+    begin, end = nisar_pass.acquisition_window(date(2026, 11, 30), ref_start, ref_end)
+
+    assert begin.isoformat(timespec="seconds") == "2026-11-30T02:39:08+00:00"
+    assert end.isoformat(timespec="seconds") == "2026-11-30T02:39:44+00:00"
+
+
+def test_acquisition_window_frame_starting_before_midnight():
+    """Frames starting just before 00:00 UTC are listed on the date the pass ends."""
+    ref_start, ref_end = map(nisar_pass.et_to_utc, T69_F84)
+
+    begin, end = nisar_pass.acquisition_window(date(2026, 11, 22), ref_start, ref_end)
+
+    assert begin.isoformat(timespec="seconds") == "2026-11-21T23:59:56+00:00"
+    assert end.isoformat(timespec="seconds") == "2026-11-22T00:00:31+00:00"
+
+
+def test_iter_nisar_placemarks_attaches_plan_acquisition_times(tmp_path):
+    kmz_path = tmp_path / "plan.kmz"
+    doc_kml = f"""
+    <kml xmlns="http://www.opengis.net/kml/2.2">
+      <Placemark>
+        <name>T13_F71</name>
+        <description><![CDATA[
+          <table>
+            <tr><td>2026-11-30</td><td>L:SCI</td></tr>
+            <tr><td>passDirection</td><td>Descending</td></tr>
+            <tr><td>startET</td><td>{LA_T13_F71[0]}</td></tr>
+            <tr><td>endET</td><td>{LA_T13_F71[1]}</td></tr>
+          </table>
+        ]]></description>
+        <Polygon>
+          <outerBoundaryIs>
+            <LinearRing>
+              <coordinates>0,0 1,0 1,1 0,0</coordinates>
+            </LinearRing>
+          </outerBoundaryIs>
+        </Polygon>
+      </Placemark>
+    </kml>
     """
-    result = nisar_pass.estimate_nisar_overpass_time(
-        "2026-06-28", 34.0, -118.0, "Descending"
-    )
+    with zipfile.ZipFile(kmz_path, "w") as archive:
+        archive.writestr("doc.kml", doc_kml)
 
-    assert result.tzinfo == UTC
-    assert result.date().isoformat() == "2026-06-29"
-    assert result.hour == 1
-    assert result.minute == 52
+    [record] = nisar_pass.iter_nisar_placemarks(kmz_path)
 
-
-def test_estimate_nisar_overpass_time_eastern_ascending_rolls_back_one_day():
-    """Tokyo ascending: 6 AM local ≈ 20:40 UTC on the previous day.
-
-    Regression guard: the old implementation produced 20:40 UTC on the SAME
-    calendar day for eastern-hemisphere ascending passes — off by 24 hours.
-    """
-    # lon = 140: utc_hour = 6 - 140/15 = -3.333... → previous day, 20:40 UTC
-    result = nisar_pass.estimate_nisar_overpass_time(
-        "2026-06-28", 35.0, 140.0, "Ascending"
-    )
-
-    assert result.tzinfo == UTC
-    assert result.date().isoformat() == "2026-06-27"
-    assert result.hour == 20
-    assert result.minute == 40
-
-
-def test_estimate_nisar_overpass_time_prime_meridian_no_rollover():
-    """Sanity check: ascending pass at longitude 0 stays on the same UTC day."""
-    result = nisar_pass.estimate_nisar_overpass_time(
-        "2026-06-28", 0.0, 0.0, "Ascending"
-    )
-
-    assert result.tzinfo == UTC
-    assert result.date().isoformat() == "2026-06-28"
-    assert result.hour == 6
-    assert result.minute == 0
-
-
-def test_estimate_nisar_overpass_time_dateline_descending_double_rollover():
-    """Far western dateline descending: rolls forward one full UTC day."""
-    # lon = -175: utc_hour = 18 - (-175/15) = 18 + 11.666... = 29.666...
-    # → next day at 05:40 UTC
-    result = nisar_pass.estimate_nisar_overpass_time(
-        "2026-06-28", -18.0, -175.0, "Descending"
-    )
-
-    assert result.tzinfo == UTC
-    assert result.date().isoformat() == "2026-06-29"
-    assert result.hour == 5
-    assert result.minute == 40
+    [(begin, end, mode)] = record["products"]
+    assert begin.isoformat(timespec="seconds") == "2026-11-30T02:39:08+00:00"
+    assert end.isoformat(timespec="seconds") == "2026-11-30T02:39:44+00:00"
+    assert mode == "L:SCI"

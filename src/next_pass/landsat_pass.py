@@ -76,7 +76,7 @@ def estimate_landsat_overpass_time(
         >>> estimate_landsat_overpass_time("06/28/2026", 34.0, -118.0)
         # Los Angeles: ~10:12 AM local ≈ 18:04 UTC same day
         >>> estimate_landsat_overpass_time("06/28/2026", -35.0, 150.0)
-        # Sydney: ~10:12 AM local ≈ 00:12 UTC same day
+        # Sydney: 00:12 UTC on the USGS (UTC) date
     """
     from datetime import time
 
@@ -97,9 +97,9 @@ def estimate_landsat_overpass_time(
 
     # Local Solar Time (LST) approximation:
     # LST ≈ UTC + (longitude / HOURS_PER_LONGITUDE_DEGREE) hours
-    # utc_hour may be negative or > 24; timedelta below rolls the day accordingly.
+    # USGS dates are UTC dates, so wrap to that same UTC day instead of rolling it.
     local_solar_offset_hours = lon / HOURS_PER_LONGITUDE_DEGREE
-    utc_hour = local_solar_hour - local_solar_offset_hours
+    utc_hour = (local_solar_hour - local_solar_offset_hours) % 24
 
     base = datetime.combine(date_obj, time.min, tzinfo=UTC)
     return base + timedelta(hours=utc_hour)

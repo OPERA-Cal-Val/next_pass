@@ -2,7 +2,7 @@ import logging
 import re
 import xml.etree.ElementTree as ET
 import zipfile
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -15,9 +15,6 @@ from tabulate import tabulate
 
 from next_pass.tide_prediction import get_stations_in_aoi, get_tide_info_batch
 from next_pass.utils import (
-    HOURS_PER_LONGITUDE_DEGREE,
-    NISAR_ASCENDING_CROSSING_HOUR,
-    NISAR_DESCENDING_CROSSING_HOUR,
     TIDE_PREDICTION_WINDOW_DAYS,
     filter_dates_beyond_window,
     find_intersecting_collects,
@@ -31,68 +28,42 @@ NISAR_PLAN_URL = (
 )
 SCRATCH_DIR = Path.cwd() / "scratch"
 KMZ_FILENAME = "nisar_observation_plan.kmz"
-COLLECTION_FILENAME = "nisar_collection.geojson"
+# Versioned so caches built before acquisition times were parsed get rebuilt.
+COLLECTION_FILENAME = "nisar_collection_v2.geojson"
 KML_NS = "{http://www.opengis.net/kml/2.2}"
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TRACK_FRAME_RE = re.compile(r"^T(?P<track>\d+)_F(?P<frame>\d+)$", re.IGNORECASE)
+# startET/endET are TDB seconds past J2000 (2000-01-01 12:00 TT); TT - UTC = 69.184 s.
+ET_EPOCH_UTC = datetime(2000, 1, 1, 11, 58, 55, 816000, tzinfo=UTC)
+NISAR_REPEAT_DAYS = 12
+# Plan date minus reference-orbit date, modulo the repeat cycle, for frames that
+# start on the plan's UTC date. Off-phase frames start just before midnight UTC
+# and are listed on the date their pass ends.
+NISAR_PLAN_PHASE_DAYS = 10
+NISAR_ATTRIBUTES = {"track", "frame", "passDirection", "startET", "endET"}
 
 
-def estimate_nisar_overpass_time(
-    date_str: str, lat: float, lon: float, pass_direction: str
-) -> datetime:
+def et_to_utc(et_seconds: float) -> datetime:
+    """Convert NISAR plan ephemeris time (TDB seconds past J2000) to UTC."""
+    return ET_EPOCH_UTC + timedelta(seconds=et_seconds)
+
+
+def acquisition_window(
+    plan_date: date, ref_start: datetime, ref_end: datetime
+) -> tuple[datetime, datetime]:
+    """Place a frame's reference-orbit start/stop times on a plan acquisition date.
+
+    The plan lists each frame's timing once, on a January 2023 reference orbit,
+    and the acquisition dates separately. NISAR repeats each frame every 12 days
+    at the same UTC time of day, so the acquisition is the reference timing
+    shifted by whole repeat cycles onto the plan date.
     """
-    Estimate NISAR overpass time based on orbital specifications.
-
-    NISAR is in a near-sun-synchronous orbit with nodal crossing times:
-    - Ascending node: 6:00 AM local solar time
-    - Descending node: 6:00 PM (18:00) local solar time
-
-    This function estimates the UTC overpass time for a given location based on
-    these specifications and the pass direction.
-
-    Args:
-        date_str: Date in format YYYY-MM-DD (e.g., "2026-06-28")
-        lat: Latitude of the location
-        lon: Longitude of the location (negative for Western hemisphere)
-        pass_direction: "Ascending" or "Descending"
-
-    Returns:
-        datetime: Estimated overpass time in UTC timezone
-
-    Notes:
-        - Based on NASA specification: nodal crossing at 6 AM (asc) / 6 PM (desc) local solar time
-        - Source: https://science.nasa.gov/mission/nisar/mission-overview/
-        - Accuracy: ±20-40 minutes (similar to Landsat estimation)
-        - Simplified calculation does not account for equation of time or orbital perturbations
-        - Uses local solar time approximation: LST ≈ UTC + (lon/15) hours
-
-    Example:
-        >>> estimate_nisar_overpass_time("2026-06-28", 34.0, -118.0, "Descending")
-        # Los Angeles descending: 6:00 PM local ≈ 01:52 UTC the following day
-    """
-    # Parse the calendar date (YYYY-MM-DD format)
-    date_obj = datetime.strptime(date_str, "%Y-%m-%d").date()
-
-    # NISAR nodal crossing times (local solar time)
-    if pass_direction == "Ascending":
-        local_solar_hour = NISAR_ASCENDING_CROSSING_HOUR
-    elif pass_direction == "Descending":
-        local_solar_hour = NISAR_DESCENDING_CROSSING_HOUR
-    else:
-        # Unknown direction - default to descending (most common for SAR)
-        LOGGER.warning(
-            f"Unknown pass direction '{pass_direction}', assuming Descending"
-        )
-        local_solar_hour = NISAR_DESCENDING_CROSSING_HOUR
-
-    # Local Solar Time (LST) approximation:
-    # LST ≈ UTC + (longitude / HOURS_PER_LONGITUDE_DEGREE) hours
-    # utc_hour may be negative or > 24; timedelta below rolls the day accordingly.
-    local_solar_offset_hours = lon / HOURS_PER_LONGITUDE_DEGREE
-    utc_hour = local_solar_hour - local_solar_offset_hours
-
-    base = datetime.combine(date_obj, time.min, tzinfo=UTC)
-    return base + timedelta(hours=utc_hour)
+    offset = ((plan_date - ref_start.date()).days - NISAR_PLAN_PHASE_DAYS) % (
+        NISAR_REPEAT_DAYS
+    )
+    day_shift = offset - NISAR_REPEAT_DAYS if offset > NISAR_REPEAT_DAYS // 2 else offset
+    delta = timedelta(days=(plan_date - ref_start.date()).days - day_shift)
+    return ref_start + delta, ref_end + delta
 
 
 def _filter_grouped_rows(grouped: pd.DataFrame, filter_row) -> pd.DataFrame:
@@ -160,7 +131,7 @@ def parse_nisar_description(
             products.append((timestamp, second))
             continue
 
-        if first in {"track", "frame", "passDirection"}:
+        if first in NISAR_ATTRIBUTES:
             attributes[first] = second
 
     return products, attributes
@@ -211,6 +182,20 @@ def iter_nisar_placemarks(kmz_path: Path):
                 if geometry.is_empty:
                     continue
 
+                if "startET" in attributes and "endET" in attributes:
+                    ref_start = et_to_utc(float(attributes["startET"]))
+                    ref_end = et_to_utc(float(attributes["endET"]))
+                    products = [
+                        (*acquisition_window(stamp.date(), ref_start, ref_end), mode)
+                        for stamp, mode in products
+                    ]
+                else:
+                    LOGGER.warning(
+                        "NISAR frame %s has no startET/endET; time of day unknown",
+                        name,
+                    )
+                    products = [(stamp, stamp, mode) for stamp, mode in products]
+
                 yield {
                     "name": name,
                     "track": int(track) if track else None,
@@ -232,7 +217,7 @@ def create_nisar_collection_plan() -> Path:
 
     rows: list[dict] = []
     for placemark in iter_nisar_placemarks(kmz_path):
-        for begin_date, radar_mode in placemark["products"]:
+        for begin_date, end_date, radar_mode in placemark["products"]:
             rows.append(
                 {
                     "name": placemark["name"],
@@ -241,7 +226,7 @@ def create_nisar_collection_plan() -> Path:
                     "pass_direction": placemark["pass_direction"],
                     "radar_mode": radar_mode,
                     "begin_date": begin_date,
-                    "end_date": begin_date,
+                    "end_date": end_date,
                     "geometry": placemark["geometry"],
                 }
             )
@@ -269,11 +254,11 @@ def format_collects(gdf: gpd.GeoDataFrame) -> str:
     for index, row in gdf_sorted.iterrows():
         dates = row.begin_date if isinstance(row.begin_date, list) else [row.begin_date]
 
-        # For NISAR, all dates in same track/direction have same time (local solar time)
-        # Show time in Direction column, dates only in separate column (more compact)
+        # A frame is acquired at the same UTC time of day on every repeat, so show
+        # the time once in the Direction column and only dates in the dates column.
         if dates:
             first_time = dates[0].strftime("%H:%M")
-            direction_with_time = f"{row.pass_direction} (~{first_time} UTC ±20-40 min)"
+            direction_with_time = f"{row.pass_direction} ({first_time} UTC)"
             formatted_dates = [
                 stamp.strftime("%Y-%m-%d")
                 + (" (P)" if stamp < datetime.now(UTC) else "")
@@ -336,8 +321,6 @@ def build_collect_summaries(gdf: gpd.GeoDataFrame) -> list[str]:
     for _, row in gdf.iterrows():
         dates = row.begin_date if isinstance(row.begin_date, list) else [row.begin_date]
 
-        # For NISAR, all dates in same track/direction have same time
-        # Show time with direction, dates only in separate section
         if dates:
             first_time = dates[0].strftime("%H:%M")
             formatted_dates = [
@@ -351,7 +334,7 @@ def build_collect_summaries(gdf: gpd.GeoDataFrame) -> list[str]:
             date_display = "N/A"
 
         lines = [
-            f"Direction: {row.pass_direction} (~{first_time} UTC)",
+            f"Direction: {row.pass_direction} ({first_time} UTC)",
             f"Track: {row.track}",
             f"Frame: {row.frame}",
             "Acquisition Dates (P = past):",
@@ -476,36 +459,6 @@ def next_nisar_pass(
         drop=True
     )
 
-    # Estimate overpass times from dates using orbit parameters
-    # This replaces midnight UTC placeholders with estimated actual overpass times
-    centroid = geometry.centroid
-    lat, lon = centroid.y, centroid.x
-
-    def estimate_times_for_dates(row):
-        """Apply time estimation to each date in the row's begin_date list."""
-        dates = (
-            row["begin_date"]
-            if isinstance(row["begin_date"], list)
-            else [row["begin_date"]]
-        )
-        pass_direction = row["pass_direction"]
-
-        estimated_times = []
-        for dt in dates:
-            # Convert datetime to date string for estimation
-            date_str = dt.strftime("%Y-%m-%d")
-            estimated_dt = estimate_nisar_overpass_time(
-                date_str, lat, lon, pass_direction
-            )
-            estimated_times.append(estimated_dt)
-
-        return estimated_times
-
-    # Apply time estimation to all rows
-    if step_cb:
-        step_cb("Estimating times")
-    grouped["begin_date"] = grouped.apply(estimate_times_for_dates, axis=1)
-
     # Tide prediction (if requested)
     noaa_stations = None
     if arg_tide:
@@ -629,9 +582,8 @@ def next_nisar_pass(
         step_cb("Formatting")
     table_output = format_collects(grouped)
 
-    # Accuracy disclaimer: NISAR overpass times are estimated (not from acquisition plans)
     if not grouped.empty:
-        table_output += "\n\nNote: Overpass times are estimates based on orbital specifications (±20-40 minutes accuracy)."
+        table_output += "\n\nNote: Times are frame start times from the NISAR observation plan (UTC)."
 
     # Add summary about future passes if any were filtered
     if arg_tide and future_passes_count > 0:
