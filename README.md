@@ -60,8 +60,27 @@ pixi run jupyter lab
 
 ### PyPI
 
+Install into a fresh environment rather than an existing one such as conda
+`base`. Older AWS packages (`boto3`, `botocore`, `aiobotocore`) already
+installed there can make pip fail with `ResolutionTooDeep`.
+
 ```bash
+conda create -n nextpass python=3.12 -y
+conda activate nextpass
+pip install --upgrade pip
 pip install next-pass
+```
+
+[uv](https://docs.astral.sh/uv/) resolves these dependencies much faster:
+`uv pip install next-pass`.
+
+### Latest code from GitHub
+
+PyPI releases can lag behind the repository. To install the current `main`
+branch without pixi:
+
+```bash
+pip install git+https://github.com/OPERA-Cal-Val/next_pass.git
 ```
 
 ---
@@ -87,15 +106,23 @@ pixi run next-pass-viewer --data upcoming_passes.parquet
 `next-pass-schedule` writes a GeoParquet (plus a `.meta.json` sidecar) with one
 row per planned pass: `sensor`, `platform`, `mode`, `orbit_direction`, `track`,
 `begin_time`/`end_time` (UTC), `time_is_estimated`, and the footprint `geometry`.
-Sentinel times come from ESA acquisition plans; Landsat and NISAR times are
-local-solar-time estimates (roughly ±40 min for NISAR frames, up to ±1–2 h for
-Landsat path-level swaths — run the `next-pass` CLI for precise times over an AOI).
+Sentinel times come from ESA acquisition plans and NISAR times from the frame
+start/stop times in NASA's observation plan (within about 2 minutes of the
+actual pass). Landsat times are local-solar-time estimates and are flagged with
+`time_is_estimated`: roughly 15–25 min off for the `next-pass` CLI, which
+estimates at the AOI centroid, and up to ±1–2 h in the schedule, which
+estimates at the centroid of a whole path-level swath.
 
 ---
 
 ## Usage
 
 The main entry point is `next-pass`. Choose one AOI input form and add options as needed.
+
+The examples below assume a pip install. With pixi, run them from the repository
+folder prefixed with `pixi run`, e.g. `pixi run next-pass -b 34.20 -118.17`.
+
+All dates and times in the output are UTC.
 
 ### 1) Point (lat, lon)
 
@@ -138,7 +165,7 @@ next-pass -b AOI_from_url.geojson
   next-pass -b 50 52 -102 -100 -s sentinel-1 --email
   ```
 
-- **NISAR** overpasses from the official NASA observation-plan KMZ:
+- **NISAR** overpasses and acquisition times from the official NASA observation-plan KMZ:
 
   ```bash
   next-pass -b 34.15 34.25 -118.20 -118.15 -s nisar

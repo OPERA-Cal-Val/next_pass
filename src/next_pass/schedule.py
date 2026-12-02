@@ -16,10 +16,7 @@ from next_pass.landsat_pass import (
     estimate_landsat_overpass_time,
     load_landsat_schedule_source,
 )
-from next_pass.nisar_pass import (
-    create_nisar_collection_plan,
-    estimate_nisar_overpass_time,
-)
+from next_pass.nisar_pass import create_nisar_collection_plan
 from next_pass.sentinel_pass import (
     create_s1_collection_plan,
     create_s2_collection_plan,
@@ -53,7 +50,7 @@ SCHEDULE_CACHE_PATTERNS = (
     "sentinel_1_collection.geojson",
     "sentinel_2_collection.geojson",
     "nisar_observation_plan.kmz",
-    "nisar_collection.geojson",
+    "nisar_collection*.geojson",
 )
 
 
@@ -127,21 +124,10 @@ def build_nisar_schedule(days: int) -> gpd.GeoDataFrame:
 
     start, end = _window(days)
     begin = pd.to_datetime(gdf["begin_date"], utc=True, format="mixed")
-    gdf = gdf[(begin >= start) & (begin < end)].reset_index(drop=True)
+    keep = (begin >= start) & (begin < end)
+    gdf = gdf[keep].reset_index(drop=True)
     if gdf.empty:
         return _empty_schedule()
-
-    centroids = gdf.geometry.centroid
-    times = [
-        estimate_nisar_overpass_time(
-            pd.Timestamp(b).strftime("%Y-%m-%d"), pt.y, pt.x, direction
-        )
-        for b, pt, direction in zip(
-            pd.to_datetime(gdf["begin_date"], utc=True, format="mixed"),
-            centroids,
-            gdf["pass_direction"],
-        )
-    ]
 
     return gpd.GeoDataFrame(
         {
@@ -150,9 +136,9 @@ def build_nisar_schedule(days: int) -> gpd.GeoDataFrame:
             "mode": gdf["radar_mode"].astype(str),
             "orbit_direction": gdf["pass_direction"].str.lower(),
             "track": pd.to_numeric(gdf["track"], errors="coerce"),
-            "begin_time": pd.to_datetime(times, utc=True),
-            "end_time": pd.to_datetime(times, utc=True),
-            "time_is_estimated": True,
+            "begin_time": begin[keep].reset_index(drop=True),
+            "end_time": pd.to_datetime(gdf["end_date"], utc=True, format="mixed"),
+            "time_is_estimated": False,
             "geometry": gdf.geometry,
         },
         crs="EPSG:4326",

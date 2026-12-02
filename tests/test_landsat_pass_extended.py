@@ -264,32 +264,30 @@ def test_estimate_landsat_overpass_time_western_hemisphere_stays_on_same_day():
     assert result.minute == 4
 
 
-def test_estimate_landsat_overpass_time_far_eastern_rolls_to_previous_day():
-    """Fiji / dateline: 10:12 AM local is late on the previous UTC day.
+def test_estimate_landsat_overpass_time_far_eastern_stays_on_usgs_date():
+    """Fiji / dateline: 22:32 UTC on the USGS (UTC) date, not the previous day.
 
-    Regression guard: the old implementation used `% 24` + `.replace(hour=...)`
-    which kept the local calendar date, producing a date one day too late for
-    far-eastern longitudes.
+    USGS dates are UTC dates (checked against orbit-propagated passes): the
+    Nov 16 2026 Suva descending pass was ~22:07 UTC on Nov 16.
     """
 
-    # lon = 175 (near dateline): utc_hour = 10.2 - 175/15 = -1.4666...
-    # → previous day at 22:32 UTC
+    # lon = 175: utc_hour = (10.2 - 11.6667) % 24 = 22.5333 → 22:32 UTC same day
     result = landsat_pass.estimate_landsat_overpass_time("06/28/2026", -18.0, 175.0)
 
     assert result.tzinfo == UTC
-    assert result.date().isoformat() == "2026-06-27"
+    assert result.date().isoformat() == "2026-06-28"
     assert result.hour == 22
     assert result.minute == 32
 
 
 def test_estimate_landsat_overpass_time_midpacific_boundary():
-    """Just past the rollover boundary — confirms the day flips correctly."""
+    """Just past the 0 h boundary: wraps to late evening on the same UTC date."""
 
-    # lon = 155: utc_hour = 10.2 - 10.333 = -0.133 → previous day, 23:52 UTC
+    # lon = 155: utc_hour = (10.2 - 10.3333) % 24 = 23.8667 → 23:52 UTC same day
     result = landsat_pass.estimate_landsat_overpass_time("06/28/2026", 0.0, 155.0)
 
     assert result.tzinfo == UTC
-    assert result.date().isoformat() == "2026-06-27"
+    assert result.date().isoformat() == "2026-06-28"
     assert result.hour == 23
     assert result.minute == 52
 

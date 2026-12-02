@@ -29,11 +29,6 @@ LOGGER = logging.getLogger("acquisition_utils")
 LANDSAT_EQUATORIAL_CROSSING_HOUR = 10.2  # 10:12 AM in decimal hours
 LANDSAT_ASCENDING_CROSSING_HOUR = 22.2  # opposite node, 10:12 PM local
 
-# NISAR nodal crossing times (local solar time)
-# Source: https://science.nasa.gov/mission/nisar/mission-overview/
-NISAR_ASCENDING_CROSSING_HOUR = 6.0  # 6:00 AM local
-NISAR_DESCENDING_CROSSING_HOUR = 18.0  # 6:00 PM local
-
 # Earth rotates 15° of longitude per hour (360° / 24 hours)
 # Used for local solar time approximation: LST ≈ UTC + (lon / 15)
 HOURS_PER_LONGITUDE_DEGREE = 15.0
