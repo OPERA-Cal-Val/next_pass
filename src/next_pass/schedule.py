@@ -37,9 +37,7 @@ SCHEDULE_COLUMNS = [
     "geometry",
 ]
 ALL_SENSORS = ["sentinel-1", "sentinel-2", "landsat", "nisar"]
-# Past passes feed the viewer's OPERA readiness timeline; NISAR has no OPERA
-# products there yet and is ~60% of the file, so it stays forward-only.
-HISTORY_SENSORS = ["sentinel-1", "sentinel-2", "landsat"]
+HISTORY_SENSORS = ["sentinel-1", "sentinel-2", "landsat", "nisar"]
 WRS2_PAGE_SIZE = 2000
 LANDSAT_SIMPLIFY_DEG = 0.01
 SCHEDULE_CACHE_PATTERNS = (
@@ -116,13 +114,13 @@ def build_sentinel_schedule(
     return out[keep].reset_index(drop=True)
 
 
-def build_nisar_schedule(days: int) -> gpd.GeoDataFrame:
+def build_nisar_schedule(days: int, days_back: int = 0) -> gpd.GeoDataFrame:
     collection_path = create_nisar_collection_plan()
     gdf = gpd.read_file(collection_path)
     if gdf.empty:
         return _empty_schedule()
 
-    start, end = _window(days)
+    start, end = _window(days, days_back)
     begin = pd.to_datetime(gdf["begin_date"], utc=True, format="mixed")
     keep = (begin >= start) & (begin < end)
     gdf = gdf[keep].reset_index(drop=True)
@@ -275,7 +273,7 @@ def build_schedule(
         source_status["landsat"] = part.attrs.get("source_status", "ok")
     if "nisar" in sensors:
         LOGGER.info("Building NISAR schedule...")
-        part = build_nisar_schedule(days)
+        part = build_nisar_schedule(days, days_back)
         parts.append(part)
         source_status["nisar"] = part.attrs.get("source_status", "ok")
 
@@ -334,8 +332,9 @@ def create_parser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         help=(
-            "Number of past days to include for Sentinel-1, Sentinel-2 and "
-            "Landsat (default: 0). Used by the viewer's DRCS readiness timeline."
+            "Number of past days to include for every sensor (default: 0). "
+            "Sets the earliest date the viewer can show and the history used by "
+            "its DRCS readiness timeline."
         ),
     )
     parser.add_argument(

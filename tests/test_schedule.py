@@ -111,16 +111,27 @@ def test_landsat_lookback_covers_past_days(monkeypatch):
     assert days == [(TODAY + timedelta(days=d)).date() for d in range(-2, 3)]
 
 
-def test_nisar_ignores_lookback(monkeypatch):
-    called = {}
+def test_nisar_lookback_window(tmp_path, monkeypatch):
+    begins = [TODAY + timedelta(days=d, hours=13) for d in [-13, -12, -1, 0, 6, 7]]
+    plan = gpd.GeoDataFrame(
+        {
+            "radar_mode": "DH",
+            "pass_direction": "Ascending",
+            "track": 34,
+            "begin_date": [b.isoformat() for b in begins],
+            "end_date": [(b + timedelta(minutes=1)).isoformat() for b in begins],
+        },
+        geometry=[box(0, 0, 1, 1)] * len(begins),
+        crs="EPSG:4326",
+    )
+    path = tmp_path / "nisar.geojson"
+    plan.to_file(path, driver="GeoJSON")
+    monkeypatch.setattr(schedule, "create_nisar_collection_plan", lambda: path)
 
-    def fake_build_nisar(days):
-        called["days"] = days
-        return schedule._empty_schedule()
+    out = schedule.build_schedule(["nisar"], 7, days_back=12)
 
-    monkeypatch.setattr(schedule, "build_nisar_schedule", fake_build_nisar)
-    schedule.build_schedule(["nisar"], 7, days_back=14)
-    assert called == {"days": 7}
+    got = sorted((out["begin_time"] - TODAY).dt.days.tolist())
+    assert got == [-12, -1, 0, 6]
 
 
 def test_meta_records_history_window(tmp_path):

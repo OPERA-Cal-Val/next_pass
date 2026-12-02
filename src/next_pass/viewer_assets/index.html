@@ -284,6 +284,7 @@ button.active { border-color: var(--ink-2); background: var(--surface); font-wei
         <span>→</span>
         <input type="date" id="date-end">
       </div>
+      <p class="note" id="date-note"></p>
     </section>
     <section>
       <h2>Area of interest</h2>
@@ -437,6 +438,7 @@ const state = {
   dataStart: null,
   dataEnd: null,
   historyStart: null,
+  lookbackDays: null,
   selected: null,
   ready: false,
 };
@@ -473,14 +475,18 @@ async function load() {
   const today = iso(new Date());
   const startInput = document.getElementById("date-start");
   const endInput = document.getElementById("date-end");
-  startInput.min = endInput.min = iso(lo);
+  const historyDay = meta.history_start ? meta.history_start.slice(0, 10) : iso(lo);
+  const minDay = historyDay > iso(lo) ? historyDay : iso(lo);
+  startInput.min = endInput.min = minDay;
   startInput.max = endInput.max = iso(hi);
-  startInput.value = today > iso(lo) && today <= iso(hi) ? today : iso(lo);
+  startInput.value = today > minDay && today <= iso(hi) ? today : minDay;
   endInput.value = iso(hi);
-  state.dataMin = iso(lo);
+  state.dataMin = minDay;
+  state.lookbackDays = meta.days_back ?? null;
   state.start = state.dataStart = startInput.value;
   state.end = state.dataEnd = endInput.value;
   state.historyStart = meta.history_start ? Date.parse(meta.history_start) : lo.getTime();
+  dateNote();
 
   const upcoming = state.rows.filter((r) => iso(r.begin) >= state.dataStart).length;
   const when = meta.generated_at ? new Date(meta.generated_at).toUTCString().replace(":00 GMT", " UTC") : null;
@@ -1067,9 +1073,21 @@ document.getElementById("clear-aoi").addEventListener("click", () => {
   aoiMessage("");
   render();
 });
+function dateNote(clampedFrom = null) {
+  const back = state.lookbackDays ? ` (${state.lookbackDays} days back)` : "";
+  const range = `Available: ${state.dataMin} → ${state.dataEnd}${back}. Earlier dates are not in the schedule.`;
+  document.getElementById("date-note").textContent =
+    clampedFrom ? `${clampedFrom} is outside the schedule. ${range}` : range;
+}
+
 ["date-start", "date-end"].forEach((id) => {
   document.getElementById(id).addEventListener("change", (e) => {
-    state[id === "date-start" ? "start" : "end"] = e.target.value;
+    const input = e.target;
+    const typed = input.value;
+    if (typed && typed < state.dataMin) input.value = state.dataMin;
+    if (typed && typed > state.dataEnd) input.value = state.dataEnd;
+    dateNote(input.value !== typed ? typed : null);
+    state[id === "date-start" ? "start" : "end"] = input.value;
     render();
   });
 });
