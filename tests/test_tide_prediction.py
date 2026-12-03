@@ -78,3 +78,46 @@ def test_get_stations_in_aoi_polygon_falls_back_to_nearby_only(monkeypatch):
     stations = tide_prediction.get_stations_in_aoi(polygon)
 
     assert [station["id"] for station in stations] == ["near-1", "near-2"]
+
+
+def test_write_viewer_stations_keeps_only_tidal_stations(monkeypatch, tmp_path):
+    payload = {
+        "stations": [
+            {
+                "id": "1",
+                "name": "Tidal",
+                "state": "FL",
+                "lat": "25.5",
+                "lng": "-80.1",
+                "tidal": True,
+            },
+            {
+                "id": "2",
+                "name": "Lake",
+                "lat": "42.0",
+                "lng": "-87.0",
+                "tidal": False,
+                "greatlakes": True,
+            },
+            {"id": "3", "name": "No coords", "lat": None, "lng": None, "tidal": True},
+        ]
+    }
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return payload
+
+    monkeypatch.setattr(
+        tide_prediction.requests, "get", lambda *args, **kwargs: FakeResponse()
+    )
+
+    out = tmp_path / "data" / "noaa_stations.json"
+    assert tide_prediction.write_viewer_stations(out) == 1
+    assert json.loads(out.read_text(encoding="utf-8")) == {
+        "stations": [
+            {"id": "1", "name": "Tidal", "lat": 25.5, "lng": -80.1, "state": "FL"}
+        ]
+    }

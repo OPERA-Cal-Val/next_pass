@@ -97,6 +97,35 @@ def ensure_station_cache(filepath: str | Path | None = None, max_age_days=30):
         cache_stations(cache_path)
 
 
+def viewer_station_records(stations: list) -> list:
+    """Trim NOAA station metadata to what the web map needs.
+
+    Great Lakes and non-tidal stations are dropped: NOAA has no tide
+    predictions for them.
+    """
+    return [
+        {**_build_station_record(st), "state": st.get("state") or ""}
+        for st in stations
+        if st.get("tidal") and st.get("lat") is not None and st.get("lng") is not None
+    ]
+
+
+def write_viewer_stations(filepath: str | Path) -> int:
+    """Download NOAA stations and write the trimmed list for the web map."""
+    response = requests.get(STATIONS_URL, timeout=30)
+    response.raise_for_status()
+    records = viewer_station_records(response.json().get("stations", []))
+    if not records:
+        raise RuntimeError("NOAA returned no tidal stations")
+    path = Path(filepath)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"stations": records}, separators=(",", ":")), encoding="utf-8"
+    )
+    LOGGER.info("Wrote %d tidal stations to %s", len(records), path)
+    return len(records)
+
+
 def parse_datetime(dt_str: str) -> datetime:
     """Parse ISO datetime string into naive datetime representing UTC.
 
@@ -499,7 +528,6 @@ def make_get_tide_for_row(aoi_geometry, station_dicts):
     """
 
     def get_tide_for_row(row):
-
         times = row["begin_date"]
 
         if not isinstance(times, list):

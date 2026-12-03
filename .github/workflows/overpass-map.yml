@@ -59,6 +59,11 @@ jobs:
               raise SystemExit(f"Landsat schedule source failed: {status!r}")
           PY
 
+      # Non-fatal: without this file the map hides the tide button.
+      - name: Save NOAA tide station list
+        continue-on-error: true
+        run: pixi run python -c "from next_pass.tide_prediction import write_viewer_stations; write_viewer_stations('site/data/noaa_stations.json')"
+
       - name: Assemble site
         run: cp src/next_pass/viewer_assets/index.html site/index.html
 
