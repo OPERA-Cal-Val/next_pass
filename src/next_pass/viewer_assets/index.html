@@ -22,6 +22,7 @@
   --l8: #1baf7a;
   --l9: #eda100;
   --nisar: #e87ba4;
+  --tide: #0e7490;
   --err: #b42318;
   --logo-ink: #303030;
   --logo-plate: rgba(252, 252, 251, 0.88);
@@ -41,6 +42,7 @@
     --l8: #199e70;
     --l9: #c98500;
     --nisar: #d55181;
+    --tide: #22b8d6;
     --err: #f97066;
     --logo-ink: #eeede7;
     --logo-plate: rgba(26, 26, 25, 0.85);
@@ -247,6 +249,15 @@ button.active { border-color: var(--ink-2); background: var(--surface); font-wei
 .drcs-pop b { word-break: break-all; }
 .drcs-pop ul { margin: 4px 0; padding-left: 16px; }
 .drcs-pop .dim { color: #6b6a66; }
+#tides .matches-head { margin-bottom: 4px; }
+#tide-msg.err { color: var(--err); }
+.tide-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 3px 0; cursor: pointer; font-size: 13px; }
+.tide-row:hover { color: var(--ink); text-decoration: underline; }
+.tide-row .n { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.tide-row .err { flex-basis: 100%; margin-left: 18px; color: var(--err); font-size: 12px; }
+.tide-dot { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--tide); background: var(--surface); flex: none; align-self: center; }
+.tide-dot.primary { background: var(--tide); }
+.pass .tide { color: var(--tide); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: auto; }
 #empty { padding: 24px 16px; color: var(--ink-2); }
 @media (prefers-color-scheme: dark) {
   .leaflet-tile {
@@ -320,6 +331,15 @@ button.active { border-color: var(--ink-2); background: var(--surface); font-wei
       <div id="drcs-products"></div>
       <div class="note">Event date and time in UTC, as in <code>next-pass -g</code>. Searches NASA CMR for OPERA products over the AOI. Colored footprints already have a product acquired after the event; gray ones only have pre-event products. Click one to see the post-event passes that will refresh it and when the product is expected.</div>
       </div>
+    </section>
+    <section id="tides" hidden>
+      <div class="matches-head">
+        <h2>Tides · NOAA predictions</h2>
+        <button type="button" id="tide-run">Show tides</button>
+      </div>
+      <div id="tide-msg" class="note" role="status" hidden></div>
+      <div id="tide-stations"></div>
+      <div class="note" id="tide-note"></div>
     </section>
     <section class="matches-head">
       <h2>Matches <span id="status"></span></h2>
@@ -443,8 +463,26 @@ const state = {
   ready: false,
 };
 const passLayer = L.featureGroup().addTo(map);
+const tide = {
+  stations: null,
+  aoi: null,
+  nearby: null,
+  active: false,
+  controller: null,
+  range: null,
+  data: new Map(),
+  errors: new Map(),
+  layer: L.featureGroup().addTo(map),
+};
 
 async function load() {
+  fetch("./data/noaa_stations.json")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      tide.stations = d?.stations?.length ? d.stations : null;
+      if (tide.stations && state.ready) render();
+    })
+    .catch(() => {});
   const [buf, meta] = await Promise.all([
     fetch("./data/upcoming_passes.parquet").then((r) => {
       if (!r.ok) throw new Error(`data fetch failed (${r.status})`);
@@ -567,6 +605,7 @@ function detailFields(r) {
     ["platform", redundantPlatform ? null : r.platform],
     ["mode", r.mode],
     ["acquired", r.estimated ? `~${stamp}, estimated from orbit geometry` : stamp],
+    ...tideFields(r),
   ].filter(([, value]) => value);
 }
 
@@ -601,6 +640,8 @@ function render() {
   document.querySelectorAll("#sensors .n").forEach((el) => {
     el.textContent = state.aoi ? String(counts[el.dataset.sensor] || 0) : "";
   });
+
+  syncTides(found);
 
   if (!state.aoi) {
     status.textContent = "";
@@ -650,7 +691,16 @@ function render() {
       className: "what",
       textContent: fmtWhat(r),
     });
-    row.append(chip, when, what, buildDetail(r));
+    row.append(chip, when, what);
+    const t = tideAt(r);
+    if (t) {
+      row.append(Object.assign(document.createElement("span"), {
+        className: "tide",
+        textContent: `${r.estimated ? "~" : ""}${t.value.toFixed(2)} m ${DIR_ARROW[t.direction] || ""}`.trim(),
+        title: `Tide at ${t.station.name} (m above MLLW)`,
+      }));
+    }
+    row.append(buildDetail(r));
     row.addEventListener("click", () => selectPass(r));
     r.row = row;
     items.push(row);
@@ -778,6 +828,8 @@ coverageChart.addEventListener("pointerover", (e) => {
     line(`${r.begin.toISOString().slice(0, 10)} ${fmtTime(r)}`),
     line(`AOI overlap: ${coverageOf(r).toFixed(2)}%${OPTICAL.has(r.sensor) ? " (before clouds)" : ""}`),
   );
+  const t = tideAt(r);
+  if (t) coverageTip.append(line(`Tide: ${fmtTide(t)} at ${t.station.name}`));
   coverageTip.hidden = false;
   const panel = coveragePanel.getBoundingClientRect();
   const dot = e.target.getBoundingClientRect();
@@ -823,6 +875,7 @@ function setAOI(layer, geojson, { fit = false, token = null, name = null } = {})
   state.coverage = new Map();
   state.aoiArea = turf.area(state.aoi);
   resetDRCS();
+  resetTides();
   if (fit) {
     if (geojson.type === "Point") {
       const [lng, lat] = geojson.coordinates;
@@ -1067,6 +1120,7 @@ function clearAOI() {
   if (state.aoiLayer) state.aoiLayer.remove();
   state.aoi = state.aoiLayer = state.aoiToken = state.aoiName = null;
   resetDRCS();
+  resetTides();
 }
 document.getElementById("clear-aoi").addEventListener("click", () => {
   clearAOI();
@@ -1180,6 +1234,7 @@ async function writeHash() {
   }
   if (state.start !== state.dataStart || state.end !== state.dataEnd) parts.push(`d=${state.start},${state.end}`);
   if (drcs.event != null && state.aoi) parts.push(`ev=${new Date(drcs.event).toISOString().slice(0, 16)}`);
+  if (tide.active && state.aoi) parts.push("tide=1");
   history.replaceState(null, "", parts.length ? `#${parts.join("&")}` : location.pathname + location.search);
 }
 
@@ -1244,6 +1299,7 @@ async function applyHash(hash) {
   drcsInput.value = drcs.event == null ? "" : params.ev;
   if (params.ev) setDRCSOpen(true);
   if (params.ev && drcs.event == null) drcsMessage("Ignored invalid shared event time.", true);
+  tide.active = params.tide === "1" && Boolean(state.aoi);
 }
 
 async function syncFromHash() {
@@ -1611,6 +1667,281 @@ document.getElementById("drcs-form").addEventListener("submit", (e) => {
 drcsClear.addEventListener("click", () => {
   resetDRCS({ keepEvent: false });
   writeHash();
+});
+
+// Tides: NOAA predictions at each pass time, ported from next_pass/tide_prediction.py (`next-pass --tide`).
+const NOAA_URL = "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter";
+const TIDE_NEARBY_KM = 50;
+const TIDE_NEARBY_MAX = 3;
+// The CLI uses every station inside a polygon; the browser caps it to keep NOAA requests bounded.
+const TIDE_INSIDE_MAX = 8;
+const SLACK_M_PER_HOUR = 0.02;
+const HILO_NAME = { H: "high", HH: "higher high", L: "low", LL: "lower low" };
+const DIR_ARROW = { rising: "↑", falling: "↓", slack: "↔" };
+const tideSection = document.getElementById("tides");
+const tideRun = document.getElementById("tide-run");
+const tideBox = document.getElementById("tide-stations");
+const noaaTime = (t) => Date.parse(`${t.replace(" ", "T")}:00Z`);
+const noaaDay = (t) => new Date(t).toISOString().slice(0, 10).replace(/-/g, "");
+
+function tideMessage(text, isError = false) {
+  const el = document.getElementById("tide-msg");
+  el.textContent = text;
+  el.hidden = !text;
+  el.classList.toggle("err", isError);
+}
+
+function aoiDistanceKm(pt) {
+  if (state.aoi.type === "Point") return turf.distance(pt, state.aoi);
+  return Math.min(...polygonsOf(state.aoi).flatMap((poly) =>
+    poly.map((ring) => turf.pointToLineDistance(pt, turf.lineString(ring)))));
+}
+
+// Same rule as get_stations_in_aoi: stations inside a polygon, else the nearest within 50 km.
+function stationsForAOI() {
+  if (tide.aoi === state.aoi) return tide.nearby;
+  tide.aoi = state.aoi;
+  tide.nearby = [];
+  if (!state.aoi || !tide.stations) return tide.nearby;
+  const [cx, cy] = turf.centroid(state.aoi).geometry.coordinates;
+  const centroidOrder = (a, b) =>
+    ((a.lat - cy) ** 2 + (a.lng - cx) ** 2) - ((b.lat - cy) ** 2 + (b.lng - cx) ** 2);
+  const [x0, y0, x1, y1] = turf.bbox(state.aoi);
+  const padLat = TIDE_NEARBY_KM / 100;
+  const padLng = padLat / Math.max(0.1, Math.cos((Math.min(89, Math.max(Math.abs(y0), Math.abs(y1)) + padLat) * Math.PI) / 180));
+  const candidates = tide.stations.filter((s) =>
+    s.lng >= x0 - padLng && s.lng <= x1 + padLng && s.lat >= y0 - padLat && s.lat <= y1 + padLat);
+  let picked = [];
+  if (state.aoi.type !== "Point") {
+    picked = candidates
+      .filter((s) => turf.booleanPointInPolygon([s.lng, s.lat], state.aoi))
+      .map((s) => ({ ...s, km: 0 }))
+      .sort(centroidOrder);
+    tide.truncated = picked.length > TIDE_INSIDE_MAX ? picked.length : 0;
+    picked = picked.slice(0, TIDE_INSIDE_MAX);
+  }
+  if (!picked.length) {
+    picked = candidates
+      .map((s) => ({ ...s, km: aoiDistanceKm(turf.point([s.lng, s.lat])) }))
+      .filter((s) => s.km <= TIDE_NEARBY_KM)
+      .sort((a, b) => a.km - b.km)
+      .slice(0, TIDE_NEARBY_MAX);
+  }
+  const primary = [...picked].sort(centroidOrder)[0];
+  tide.nearby = picked.map((s) => ({ ...s, primary: s.id === primary?.id }));
+  return tide.nearby;
+}
+
+async function fetchStationTides(station, t0, t1, signal) {
+  const base = {
+    application: "next_pass_viewer",
+    begin_date: noaaDay(t0 - DAY_MS),
+    end_date: noaaDay(t1 + DAY_MS),
+    datum: "MLLW",
+    station: station.id,
+    time_zone: "gmt",
+    units: "metric",
+    format: "json",
+    product: "predictions",
+  };
+  const get = async (interval) => {
+    const res = await fetch(`${NOAA_URL}?${new URLSearchParams({ ...base, interval })}`, { signal });
+    if (!res.ok) throw new Error(`NOAA returned ${res.status}`);
+    const body = await res.json();
+    if (body.error) throw new Error(body.error.message.trim());
+    return body.predictions || [];
+  };
+  const [hourly, hilo] = await Promise.all([get("h"), get("hilo")]);
+  if (!hourly.length) throw new Error("no predictions for this station");
+  return {
+    times: hourly.map((p) => noaaTime(p.t)),
+    values: hourly.map((p) => Number(p.v)),
+    hilo: hilo.map((p) => ({ t: noaaTime(p.t), v: Number(p.v), type: p.type })),
+  };
+}
+
+// Mirrors get_tide_info_batch: exact hour, else linear interpolation, else nearest sample.
+function tideValue({ times, values }, t) {
+  const i = times.findIndex((x) => x >= t);
+  if (i === 0) return times[0] === t ? values[0] : null;
+  if (i > 0) {
+    if (times[i] === t) return values[i];
+    return values[i - 1] + ((t - times[i - 1]) / (times[i] - times[i - 1])) * (values[i] - values[i - 1]);
+  }
+  return null;
+}
+
+function nearestSample({ times, values }, t) {
+  let best = 0;
+  times.forEach((x, i) => { if (Math.abs(x - t) < Math.abs(times[best] - t)) best = i; });
+  return values[best];
+}
+
+function tideDirection({ times, values }, t) {
+  const after = times.findIndex((x) => x > t);
+  if (after <= 0) return "";
+  const slope = (values[after] - values[after - 1]) / ((times[after] - times[after - 1]) / HOUR_MS);
+  if (slope > SLACK_M_PER_HOUR) return "rising";
+  if (slope < -SLACK_M_PER_HOUR) return "falling";
+  return "slack";
+}
+
+function nearestHilo(hilo, t) {
+  if (!hilo.length) return "";
+  return hilo.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a)).type || "";
+}
+
+function tideAtStation(station, r) {
+  const data = tide.data.get(station.id);
+  if (!data) return null;
+  const t = r.begin.getTime();
+  const value = tideValue(data, t) ?? nearestSample(data, t);
+  return { station, value, direction: tideDirection(data, t), hilo: nearestHilo(data.hilo, t) };
+}
+
+function tideAt(r) {
+  if (!tide.active || !tide.nearby?.length) return null;
+  const ordered = [...tide.nearby].sort((a, b) => b.primary - a.primary);
+  for (const s of ordered) {
+    const t = tideAtStation(s, r);
+    if (t) return t;
+  }
+  return null;
+}
+
+function fmtTide(t) {
+  const bits = [`${t.value.toFixed(2)} m`];
+  if (t.direction) bits.push(t.direction);
+  if (t.hilo) bits.push(`nearest ${HILO_NAME[t.hilo] || t.hilo}`);
+  return bits.join(", ");
+}
+
+function tideFields(r) {
+  if (!tide.active || !tide.nearby?.length) return [];
+  const rows = tide.nearby
+    .map((s) => tideAtStation(s, r))
+    .filter(Boolean)
+    .sort((a, b) => b.station.primary - a.station.primary)
+    .map((t) => [`tide${tide.nearby.length > 1 ? ` · ${t.station.name}` : ""}`, `${r.estimated ? "~" : ""}${fmtTide(t)}`]);
+  if (rows.length && r.estimated) rows.push(["tide note", "pass time is estimated, so the tide value is approximate"]);
+  return rows;
+}
+
+function stationPopup(s) {
+  const data = tide.data.get(s.id);
+  const now = Date.now();
+  const lines = [
+    `<b>${escapeHTML(s.name)}${s.state ? `, ${escapeHTML(s.state)}` : ""}</b>`,
+    `<div class="dim">NOAA station ${escapeHTML(s.id)} · ${s.lat.toFixed(4)}, ${s.lng.toFixed(4)}${s.km ? ` · ${s.km.toFixed(1)} km from AOI` : " · inside AOI"}</div>`,
+  ];
+  if (s.primary) lines.push(`<div class="dim">Closest to the AOI center; used for the pass list.</div>`);
+  const next = data?.hilo.filter((h) => h.t >= now).slice(0, 4) || [];
+  if (next.length) {
+    lines.push(`<div>Next highs and lows (m, MLLW):</div><ul>${next.map((h) =>
+      `<li>${utcStamp(h.t)} · ${HILO_NAME[h.type] || h.type} ${h.v.toFixed(2)}</li>`).join("")}</ul>`);
+  }
+  if (tide.errors.has(s.id)) lines.push(`<div>Predictions unavailable: ${escapeHTML(tide.errors.get(s.id))}</div>`);
+  lines.push(`<div><a href="https://tidesandcurrents.noaa.gov/stationhome.html?id=${encodeURIComponent(s.id)}" target="_blank" rel="noopener">NOAA station page</a></div>`);
+  return `<div class="drcs-pop">${lines.join("")}</div>`;
+}
+
+function drawTides() {
+  tide.layer.clearLayers();
+  if (!tide.active) {
+    tideBox.replaceChildren();
+    return;
+  }
+  const markers = new Map();
+  tide.nearby.forEach((s) => {
+    const color = css("--tide");
+    const m = L.circleMarker([s.lat, s.lng], {
+      radius: s.primary ? 7 : 6,
+      color,
+      weight: 2,
+      fillColor: s.primary ? color : css("--surface"),
+      fillOpacity: 1,
+      pane: "drcs",
+    })
+      .bindTooltip(s.name)
+      .bindPopup(() => stationPopup(s), { maxWidth: 360 })
+      .addTo(tide.layer);
+    markers.set(s.id, m);
+  });
+  tideBox.replaceChildren(...tide.nearby.map((s) => {
+    const row = Object.assign(document.createElement("div"), { className: "tide-row" });
+    const dot = Object.assign(document.createElement("span"), { className: `tide-dot${s.primary ? " primary" : ""}` });
+    const name = Object.assign(document.createElement("span"), { textContent: `${s.name}${s.state ? `, ${s.state}` : ""}` });
+    const n = Object.assign(document.createElement("span"), {
+      className: "n",
+      textContent: tide.controller ? "loading…" : s.km ? `${s.km.toFixed(1)} km` : "in AOI",
+    });
+    row.append(dot, name, n);
+    if (tide.errors.has(s.id)) {
+      row.append(Object.assign(document.createElement("span"), { className: "err", textContent: tide.errors.get(s.id) }));
+    }
+    row.addEventListener("click", () => {
+      map.setView([s.lat, s.lng], Math.max(map.getZoom(), 9));
+      markers.get(s.id).openPopup();
+    });
+    return row;
+  }));
+}
+
+async function loadTides() {
+  const controller = new AbortController();
+  tide.controller = controller;
+  tide.data = new Map();
+  tide.errors = new Map();
+  const t0 = Date.parse(`${state.dataMin}T00:00:00Z`);
+  const t1 = Date.parse(`${state.dataEnd}T00:00:00Z`);
+  tideMessage(`Fetching NOAA predictions for ${tide.nearby.length} station${tide.nearby.length > 1 ? "s" : ""}…`);
+  drawTides();
+  await Promise.all(tide.nearby.map(async (s) => {
+    try {
+      tide.data.set(s.id, await fetchStationTides(s, t0, t1, controller.signal));
+    } catch (err) {
+      if (!controller.signal.aborted) tide.errors.set(s.id, err.message || "network error");
+    }
+  }));
+  if (controller.signal.aborted) return;
+  tide.controller = null;
+  tide.range = [t0, t1];
+  tideMessage(tide.data.size ? "" : "NOAA returned no predictions for these stations.", !tide.data.size);
+  render();
+}
+
+function syncTides(found) {
+  const nearby = stationsForAOI();
+  tideSection.hidden = !(state.aoi && nearby.length && found.length);
+  if (tideSection.hidden) {
+    tide.layer.clearLayers();
+    return;
+  }
+  const where = nearby[0].km ? `within ${TIDE_NEARBY_KM} km of` : "inside";
+  const capped = tide.truncated ? ` (closest ${TIDE_INSIDE_MAX} of ${tide.truncated} to the AOI center)` : "";
+  document.getElementById("tide-note").textContent =
+    `${nearby.length} NOAA tide station${nearby.length > 1 ? "s" : ""} ${where} the AOI${capped}. ` +
+    "Heights are predicted water levels in meters above MLLW (mean lower low water) at each pass time, as in " +
+    "next-pass --tide. Arrows: ↑ rising, ↓ falling, ↔ slack. The filled marker is the station closest to the AOI center, used in the pass list.";
+  tideRun.textContent = tide.active ? "Hide tides" : "Show tides";
+  if (tide.active && !tide.range && !tide.controller) loadTides();
+  else drawTides();
+}
+
+function resetTides() {
+  tide.controller?.abort();
+  Object.assign(tide, { controller: null, range: null, active: false, aoi: null, nearby: null, truncated: 0 });
+  tide.data = new Map();
+  tide.errors = new Map();
+  tide.layer.clearLayers();
+  tideBox.replaceChildren();
+  tideMessage("");
+}
+
+tideRun.addEventListener("click", () => {
+  tide.active = !tide.active;
+  if (!tide.active) tideMessage("");
+  render();
 });
 
 const sidebar = document.getElementById("sidebar");

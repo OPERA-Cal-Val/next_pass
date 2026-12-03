@@ -6,6 +6,7 @@ from pathlib import Path
 
 DATA_ROUTE = "/data/upcoming_passes.parquet"
 META_ROUTE = "/data/upcoming_passes.meta.json"
+STATIONS_ROUTE = "/data/noaa_stations.json"
 
 
 def make_handler(data_path: Path):
@@ -26,6 +27,12 @@ def make_handler(data_path: Path):
                     self._send(sidecar.read_bytes(), "application/json")
                 else:
                     self._send(b"{}", "application/json")
+            elif route == STATIONS_ROUTE:
+                stations = data_path.parent / "noaa_stations.json"
+                if stations.exists():
+                    self._send(stations.read_bytes(), "application/json")
+                else:
+                    self.send_error(404)
             else:
                 self.send_error(404)
 
