@@ -87,25 +87,30 @@ pip install git+https://github.com/OPERA-Cal-Val/next_pass.git
 
 ## Interactive overpass map
 
-A GitHub Actions cron job runs daily: it precomputes the coming week of passes for
-all supported sensors into a GeoParquet file and publishes it, together with an
-interactive map, to [GitHub Pages](https://opera-cal-val.github.io/next_pass/).
+A GitHub Actions cron job runs daily: it precomputes the passes of all supported
+sensors, from 12 days ago through the coming week, into a GeoParquet file and
+publishes it, together with an interactive map, to
+[GitHub Pages](https://opera-cal-val.github.io/next_pass/).
 Set an AOI (drop a point, draw a box or polygon, upload a GeoJSON / KML / KMZ /
 zipped Shapefile, or type coordinates in `-b` order), pick sensors and a date
-range, and see which sensors will pass over it. Built for rapidly triaging which
-products will be available over a disaster-response AOI. The page URL captures
+range, and see which sensors will pass over it. The date range opens on today;
+move the start date back to see recent past passes. The panel shows the
+available range, and dates outside it cannot be selected. Built for rapidly
+triaging which products will be available over a disaster-response AOI. The page URL captures
 the search, so **Copy link** shares the exact same AOI and filters with a colleague.
 
 The same map runs locally against any schedule file:
 
 ```bash
-pixi run next-pass-schedule --days 7 --output upcoming_passes.parquet
+pixi run next-pass-schedule --days 7 --days-back 12 --output upcoming_passes.parquet
 pixi run next-pass-viewer --data upcoming_passes.parquet
 ```
 
-`next-pass-schedule` writes a GeoParquet (plus a `.meta.json` sidecar) with one
-row per planned pass: `sensor`, `platform`, `mode`, `orbit_direction`, `track`,
-`begin_time`/`end_time` (UTC), `time_is_estimated`, and the footprint `geometry`.
+`--days-back` (default 0) keeps that many past days for every sensor; the map's
+date panel cannot go earlier. `next-pass-schedule` writes a GeoParquet (plus a
+`.meta.json` sidecar) with one row per planned pass: `sensor`, `platform`,
+`mode`, `orbit_direction`, `track`, `begin_time`/`end_time` (UTC),
+`time_is_estimated`, and the footprint `geometry`.
 Sentinel times come from ESA acquisition plans and NISAR times from the frame
 start/stop times in NASA's observation plan (within about 2 minutes of the
 actual pass). Landsat times are local-solar-time estimates and are flagged with

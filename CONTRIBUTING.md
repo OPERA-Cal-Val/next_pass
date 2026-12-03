@@ -109,9 +109,9 @@ claim.
 ## The overpass map
 
 A daily GitHub Actions cron (`.github/workflows/overpass-map.yml`, 04:17 UTC)
-precomputes the coming week of passes for every sensor and publishes an
-interactive map to the `gh-pages` branch. It also re-runs on any push to `main`
-that touches `schedule.py` or `viewer_assets/`, so a UI change goes live without
+precomputes every sensor's passes from 12 days ago through the coming week
+(`--days 7 --days-back 12`) and deploys an interactive map to GitHub Pages. It
+also re-runs on any push to `main` that touches `schedule.py` or `viewer_assets/`, so a UI change goes live without
 waiting for the next cron, and it can be triggered by hand from the Actions tab
 (`workflow_dispatch`) — do that to verify a change end-to-end before relying on
 the nightly run. Two pieces make it up:
@@ -120,11 +120,14 @@ the nightly run. Two pieces make it up:
   collection builders **before** they intersect with an AOI, so the output is
   global, and normalizes everything into one GeoParquet: `sensor`, `platform`,
   `mode`, `orbit_direction`, `track`, `begin_time`/`end_time` (UTC),
-  `time_is_estimated`, `geometry`. A `.meta.json` sidecar records the build time
-  and per-sensor counts.
+  `time_is_estimated`, `geometry`. A `.meta.json` sidecar records the build time,
+  per-sensor counts, source status, and the history window (`days_back`,
+  `history_start`, `history_sensors`).
 - **`src/next_pass/viewer_assets/index.html`** reads that parquet directly in the
   browser (hyparquet + a small WKB decoder) and does the AOI intersection
-  client-side with turf. `src/next_pass/viewer.py` serves it locally.
+  client-side with turf. Its date inputs are bounded by `history_start` and the
+  last pass in the file, so users can't pick dates outside the schedule.
+  `src/next_pass/viewer.py` serves it locally.
 
 Iterate on either one without touching CI:
 
@@ -146,18 +149,23 @@ Notes for anyone changing this:
   new asset file needs no config change, but a new *directory* does.
 - The map reads the parquet with `utf8: false`; without it hyparquet decodes the
   binary geometry column as a string and every footprint fails to parse.
-- Sentinel times come from the ESA plans and are exact. Landsat and NISAR times
-  are local-solar-time estimates computed from each footprint's own centroid, and
-  the UI must keep labeling them as estimates.
+- Sentinel times come from the ESA plans and NISAR times from the frame start/stop
+  times in NASA's observation plan, so neither is an estimate. Landsat times are
+  local-solar-time estimates computed from each footprint's own centroid, and the
+  UI must keep labeling them as estimates.
+- Each day of lookback adds about 0.3 MB to the parquet the page downloads
+  (about 11 MB at 12 days). NISAR alone is about 1,650 passes per day. 12 days
+  matches the NISAR and single-satellite Sentinel-1 repeat cycle, so every track's
+  latest pass is in the file.
 - The map's sensor colors come from a validated colorblind-safe palette
   (`SENSORS` in `index.html`). Add new hues in slot order rather than picking
   something that looks nice next to the others.
 
-**One-time repo setup**: after the workflow's first successful run, point GitHub
-Pages at the `gh-pages` branch (Settings → Pages → Source: Deploy from a branch →
-`gh-pages` / root). Until that's done the workflow succeeds but the site isn't
-served. The workflow publishes with `force_orphan: true`, so the branch stays a
-single commit and the daily parquet never accumulates in history.
+**One-time repo setup**: the workflow deploys with `actions/configure-pages`,
+`actions/upload-pages-artifact` and `actions/deploy-pages`, so Pages must be set to
+Settings → Pages → Source: **GitHub Actions**. With "Deploy from a branch", Pages
+renders the README instead of the map. Nothing is committed to a branch, so the
+daily parquet never accumulates in git history.
 
 ## Pull Request Guidelines
 
@@ -189,32 +197,46 @@ precompute. Keep the plan-parsing step separate from the intersection step.
 
 ## Release Process
 
-Releases are automated via GitHub Actions when a version tag is pushed.
+Merging to `main` does **not** publish anything. `.github/workflows/release.yml`
+runs only when a tag matching `v*.*.*` is pushed to the **upstream** repository
+(`OPERA-Cal-Val/next_pass`). A tag pushed to a fork does nothing. Until someone
+pushes a tag, merged changes stay off PyPI.
 
 ### Creating a Release
 
-1. **Update version in `pyproject.toml`**:
+The remotes below assume the usual fork setup: `origin` is your fork and
+`upstream` is `OPERA-Cal-Val/next_pass`. Check with `git remote -v`.
+
+1. **Bump the version** in `pyproject.toml` (see Version Numbering below):
    ```toml
-   version = "0.2.0"
+   version = "1.5.0"
    ```
 
-2. **Commit the version bump**:
+2. **Merge the bump into upstream `main`** through a normal pull request:
    ```bash
    git add pyproject.toml
-   git commit -m "Bump version to 0.2.0"
-   ```
-
-3. **Create and push a tag**:
-   ```bash
-   git tag -a v0.2.0 -m "Release v0.2.0"
+   git commit -m "Bump version to 1.5.0"
    git push origin main
-   git push origin v0.2.0
    ```
+   Then open the PR to `OPERA-Cal-Val/next_pass` and merge it once CI passes.
 
-4. **Automated workflow**:
+3. **Tag the merged commit on upstream `main`** and push the tag to `upstream`:
+   ```bash
+   git fetch upstream
+   git tag -a v1.5.0 -m "Release v1.5.0" upstream/main
+   git push upstream v1.5.0
+   ```
+   Tag `upstream/main` rather than your local `main`, so the tag points at the
+   commit that was actually merged. Make sure `pyproject.toml` at that commit
+   has the same version as the tag; PyPI rejects a version it already has.
+
+4. **The workflow then runs on its own** (Actions tab → "Release"):
    - Builds distribution packages (wheel + sdist)
-   - Publishes to PyPI (requires `PYPI_API_TOKEN` secret)
-   - Creates GitHub release with auto-generated changelog
+   - Publishes to PyPI (requires the `PYPI_API_TOKEN` secret and the `pypi`
+     environment in the upstream repository)
+   - Creates a GitHub release with a changelog of commits since the previous tag
+
+   Confirm the new version at https://pypi.org/project/next-pass/.
 
 Check the built wheel locally before tagging if you changed packaging:
 

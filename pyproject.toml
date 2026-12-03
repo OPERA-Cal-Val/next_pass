@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "next-pass"
-version = "1.4.0"
+version = "1.5.0"
 description = "Predict the next satellite overpass (S1/S2/L8/L9/NISAR) over an AOI and query OPERA products."
 readme = "README.md"
 requires-python = ">=3.11"
