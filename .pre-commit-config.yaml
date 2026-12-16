@@ -5,7 +5,7 @@
 repos:
   # Ruff (replaces black, isort, and flake8)
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.14.14
+    rev: v0.16.5
     hooks:
       - id: ruff-check
       - id: ruff-format

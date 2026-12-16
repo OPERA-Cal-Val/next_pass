@@ -205,11 +205,9 @@ def test_make_get_cloudiness_for_row_respects_14_day_limit(monkeypatch):
     monkeypatch.setattr(
         cloudiness,
         "get_overpass_cloudiness",
-        lambda polygon_geojson,
-        target_datetime,
-        num_samples,
-        allow_nearest,
-        sampling_method: (captured.append(num_samples) or 33.0),
+        lambda polygon_geojson, target_datetime, num_samples, allow_nearest, sampling_method: (
+            captured.append(num_samples) or 33.0
+        ),
     )
 
     get_for_row = cloudiness.make_get_cloudiness_for_row(FakePolygon("aoi"))
