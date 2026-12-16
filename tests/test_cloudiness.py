@@ -205,9 +205,11 @@ def test_make_get_cloudiness_for_row_respects_14_day_limit(monkeypatch):
     monkeypatch.setattr(
         cloudiness,
         "get_overpass_cloudiness",
-        lambda polygon_geojson, target_datetime, num_samples, allow_nearest, sampling_method: (
-            captured.append(num_samples) or 33.0
-        ),
+        lambda polygon_geojson,
+        target_datetime,
+        num_samples,
+        allow_nearest,
+        sampling_method: (captured.append(num_samples) or 33.0),
     )
 
     get_for_row = cloudiness.make_get_cloudiness_for_row(FakePolygon("aoi"))
@@ -228,3 +230,39 @@ def test_make_get_cloudiness_for_row_respects_14_day_limit(monkeypatch):
     assert values[0] == 33.0
     assert values[1] is None
     assert captured[0] == 210
+
+
+def test_get_cloudiness_reports_cloud_only_and_cloud_shadow(monkeypatch, tmp_path):
+    import numpy as np
+
+    original_named_temporary_file = cloudiness.tempfile.NamedTemporaryFile
+    # 1 shadow, 2 snow, 4 cloud, 8 adjacent, 12 cloud+adjacent, 0 clear, 255 no data
+    band = np.array([[1, 2, 4, 8], [12, 0, 0, 255]], dtype=np.uint8)
+
+    class FakeRaster:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, index):
+            assert index == 1
+            return band
+
+    monkeypatch.setattr(
+        cloudiness.tempfile,
+        "NamedTemporaryFile",
+        lambda *a, **k: original_named_temporary_file(*a, dir=tmp_path, **k),
+    )
+    monkeypatch.setattr(
+        cloudiness.requests, "get", lambda *a, **k: FakeResponse({}, content=b"x")
+    )
+    monkeypatch.setattr(cloudiness.rasterio, "open", lambda *a, **k: FakeRaster())
+
+    cloud, area, cloud_shadow = cloudiness.get_cloudiness("https://example.test/c.tif")
+
+    # 7 valid pixels: cloud bit on 4 and 12 -> 2/7; plus shadow 1 and adjacent 8 -> 4/7
+    assert cloud == round(200 / 7, 2)
+    assert cloud_shadow == round(400 / 7, 2)
+    assert area == round(0.03 * 0.03 * 7, 2)
