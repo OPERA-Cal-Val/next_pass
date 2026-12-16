@@ -113,7 +113,11 @@ main { flex: 1; display: flex; min-height: 0; }
 #coverage-head { display: flex; align-items: baseline; gap: 10px; padding: 6px 12px 0 16px; }
 #coverage-head h2 { margin: 0; }
 #coverage-head .note { margin: 0; }
-#coverage-head button { margin-left: auto; padding: 2px 10px; font-size: 12px; }
+#coverage-head button { padding: 2px 10px; font-size: 12px; }
+#coverage-head button:first-of-type { margin-left: auto; }
+#cloud-msg.err { color: var(--err); }
+#coverage-chart .clear { stroke-width: 1.8; pointer-events: none; }
+#coverage-chart .drop { stroke-width: 1.2; stroke-dasharray: 2 2; opacity: 0.7; pointer-events: none; }
 #coverage-chart { display: block; width: 100%; height: 190px; }
 #coverage.collapsed #coverage-chart { display: none; }
 #coverage.collapsed #coverage-head { padding-bottom: 6px; }
@@ -361,7 +365,11 @@ button.active { border-color: var(--ink-2); background: var(--surface); font-wei
         <h2>AOI coverage per pass</h2>
         <span class="note">share of the AOI inside each footprint</span>
         <span class="key"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="currentColor"/></svg>radar</span>
-        <span class="key"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6,1V11M1.67,3.5L10.33,8.5M1.67,8.5L10.33,3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>optical (clouds may reduce usable coverage)</span>
+        <span class="key"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6,1V11M1.67,3.5L10.33,8.5M1.67,8.5L10.33,3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span id="optical-key">optical (clouds may reduce usable coverage)</span></span>
+        <span class="key cloud-key" hidden><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>clear, forecast</span>
+        <span class="key cloud-key" hidden><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" transform="rotate(45 6 6)" fill="currentColor"/></svg>clear, observed</span>
+        <span id="cloud-msg" class="note" hidden></span>
+        <button id="cloud-toggle" hidden aria-pressed="false" title="Estimate cloud-free AOI coverage for optical passes">Clouds</button>
         <button id="coverage-toggle" aria-expanded="true">Hide</button>
       </div>
       <svg id="coverage-chart" role="img" aria-label="AOI coverage of each matching pass over time"></svg>
@@ -473,6 +481,16 @@ const tide = {
   data: new Map(),
   errors: new Map(),
   layer: L.featureGroup().addTo(map),
+};
+const cloud = {
+  active: false,
+  aoi: null,
+  controller: null,
+  points: [],
+  model: null,
+  granules: null,
+  errors: [],
+  cache: new Map(),
 };
 
 async function load() {
@@ -605,6 +623,7 @@ function detailFields(r) {
     ["platform", redundantPlatform ? null : r.platform],
     ["mode", r.mode],
     ["acquired", r.estimated ? `~${stamp}, estimated from orbit geometry` : stamp],
+    ...cloudFields(r),
     ...tideFields(r),
   ].filter(([, value]) => value);
 }
@@ -762,6 +781,7 @@ function svgEl(tag, attrs, text) {
 function showCoverage(rows) {
   state.chartRows = rows;
   coveragePanel.hidden = !state.aoi;
+  syncClouds(rows);
   drawCoverage();
 }
 
@@ -806,6 +826,16 @@ function drawCoverage() {
     const cy = y(coverageOf(r));
     const color = sensorColor[r.sensor] ? sensorColor[r.sensor]() : css("--muted");
     const optical = OPTICAL.has(r.sensor);
+    const c = optical ? cloudFor(r) : null;
+    if (c) {
+      const clearY = y(clearCoverage(r, c));
+      const size = sel ? 5.5 : 4.2;
+      nodes.push(svgEl("line", { class: "drop", x1: cx, x2: cx, y1: cy, y2: clearY, stroke: color }));
+      nodes.push(c.kind === "observed"
+        ? svgEl("rect", { class: "clear", x: cx - size, y: clearY - size, width: 2 * size, height: 2 * size, fill: color, stroke: color, transform: `rotate(45 ${cx} ${clearY})` })
+        : svgEl("circle", { class: "clear", cx, cy: clearY, r: size, fill: css("--surface"), stroke: color }));
+      nodes.push(svgEl("circle", { class: "hit", cx, cy: clearY, r: 7, "data-i": i }));
+    }
     if (sel) nodes.push(svgEl("circle", { class: "ring", cx, cy, r: optical ? 9.5 : 12 }));
     nodes.push(optical
       ? svgEl("path", { class: "star", d: asteriskPath(cx, cy, sel ? 7 : 5.5), stroke: color })
@@ -828,6 +858,8 @@ coverageChart.addEventListener("pointerover", (e) => {
     line(`${r.begin.toISOString().slice(0, 10)} ${fmtTime(r)}`),
     line(`AOI overlap: ${coverageOf(r).toFixed(2)}%${OPTICAL.has(r.sensor) ? " (before clouds)" : ""}`),
   );
+  const c = OPTICAL.has(r.sensor) ? cloudFor(r) : null;
+  if (c) coverageTip.append(line(`${cloudLabel(c)}: ${c.pct.toFixed(0)}% (${cloudSource(c)})`), line(`Expected clear: ~${clearCoverage(r, c).toFixed(0)}% of AOI`));
   const t = tideAt(r);
   if (t) coverageTip.append(line(`Tide: ${fmtTide(t)} at ${t.station.name}`));
   coverageTip.hidden = false;
@@ -876,6 +908,7 @@ function setAOI(layer, geojson, { fit = false, token = null, name = null } = {})
   state.aoiArea = turf.area(state.aoi);
   resetDRCS();
   resetTides();
+  resetClouds();
   if (fit) {
     if (geojson.type === "Point") {
       const [lng, lat] = geojson.coordinates;
@@ -1121,6 +1154,7 @@ function clearAOI() {
   state.aoi = state.aoiLayer = state.aoiToken = state.aoiName = null;
   resetDRCS();
   resetTides();
+  resetClouds();
 }
 document.getElementById("clear-aoi").addEventListener("click", () => {
   clearAOI();
@@ -1235,6 +1269,7 @@ async function writeHash() {
   if (state.start !== state.dataStart || state.end !== state.dataEnd) parts.push(`d=${state.start},${state.end}`);
   if (drcs.event != null && state.aoi) parts.push(`ev=${new Date(drcs.event).toISOString().slice(0, 16)}`);
   if (tide.active && state.aoi) parts.push("tide=1");
+  if (cloud.active && state.aoi) parts.push("cloud=1");
   history.replaceState(null, "", parts.length ? `#${parts.join("&")}` : location.pathname + location.search);
 }
 
@@ -1300,6 +1335,7 @@ async function applyHash(hash) {
   if (params.ev) setDRCSOpen(true);
   if (params.ev && drcs.event == null) drcsMessage("Ignored invalid shared event time.", true);
   tide.active = params.tide === "1" && Boolean(state.aoi);
+  cloud.active = params.cloud === "1" && Boolean(state.aoi);
 }
 
 async function syncFromHash() {
@@ -1403,7 +1439,10 @@ function parseGranule(entry) {
   const link = (entry.links || []).find((l) => l.rel?.endsWith("/data#") && l.href?.startsWith("https://"));
   // Burst IDs (T077-163349-IW1) pin a Sentinel-1 relative orbit; only that track re-images the burst.
   const burst = /^T(\d{3})-\d+-IW\d$/.exec(parts[3]);
-  return { name: entry.title, tile: parts[3], track: burst ? Number(burst[1]) : null, acquired, produced, geometry, url: link?.href || null };
+  const cloud = entry.cloud_cover == null || entry.cloud_cover === "" ? null : Number(entry.cloud_cover);
+  // DSWx-HLS names end in _<mission>_30_v1.x (L8, L9, S2A, S2B, S2C), matching the schedule's platform.
+  const platform = parts.length >= 9 ? parts[6] : null;
+  return { name: entry.title, tile: parts[3], track: burst ? Number(burst[1]) : null, acquired, produced, geometry, url: link?.href || null, cloud, platform };
 }
 
 function cmrQuery(shortName, t0, t1) {
@@ -1941,6 +1980,191 @@ function resetTides() {
 tideRun.addEventListener("click", () => {
   tide.active = !tide.active;
   if (!tide.active) tideMessage("");
+  render();
+});
+
+// Clouds for optical passes. Future: Open-Meteo forecast over AOI ∩ footprint, as `next-pass -c` does.
+// Past: cloud cover of the DSWx-HLS granules acquired by that pass (CMR "cloud_cover", whole tile).
+const OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast";
+const OPEN_METEO_ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive";
+const CLOUD_GRID_POINTS = 60;
+const CLOUD_MAX_DAYS_AHEAD = 15;
+const CLOUD_MAX_DAYS_BACK = 90;
+// Landsat times are estimates (up to ±1–2 h), so average and match over that window.
+const CLOUD_ESTIMATE_WINDOW_H = 2;
+const HLS_MATCH_MS = 30 * 60000;
+const cloudToggle = document.getElementById("cloud-toggle");
+const cloudMsgEl = document.getElementById("cloud-msg");
+
+function cloudMessage(text, isError = false) {
+  cloudMsgEl.textContent = text;
+  cloudMsgEl.hidden = !text;
+  cloudMsgEl.classList.toggle("err", isError);
+}
+
+// Same idea as generate_grid_sample_points: an even grid inside the AOI.
+function cloudSamplePoints() {
+  if (state.aoi.type === "Point") return [state.aoi.coordinates];
+  const [x0, y0, x1, y1] = turf.bbox(state.aoi);
+  const spacing = Math.sqrt(((x1 - x0) * (y1 - y0)) / CLOUD_GRID_POINTS);
+  const pts = [];
+  for (let x = x0 + spacing / 2; x < x1; x += spacing) {
+    for (let y = y0 + spacing / 2; y < y1; y += spacing) {
+      if (turf.booleanPointInPolygon([x, y], state.aoi)) pts.push([x, y]);
+    }
+  }
+  return pts.length ? pts : [turf.pointOnFeature(state.aoi).geometry.coordinates];
+}
+
+async function openMeteo(url, points, start, end, signal) {
+  const day = (t) => new Date(t).toISOString().slice(0, 10);
+  const q = new URLSearchParams({
+    latitude: points.map(([, lat]) => lat.toFixed(4)).join(","),
+    longitude: points.map(([lng]) => lng.toFixed(4)).join(","),
+    hourly: "cloud_cover",
+    timezone: "UTC",
+    start_date: day(start),
+    end_date: day(end),
+  });
+  const res = await fetch(`${url}?${q}`, { signal });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || body.error) throw new Error(body.reason || `Open-Meteo returned ${res.status}`);
+  const series = Array.isArray(body) ? body : [body];
+  return {
+    times: series[0].hourly.time.map((t) => Date.parse(`${t}:00Z`)),
+    values: series.map((s) => s.hourly.cloud_cover),
+  };
+}
+
+// Like the CLI: archive (reanalysis) for past hours, forecast for upcoming ones.
+async function fetchCloudModel(points, signal) {
+  const now = Date.now();
+  const start = Math.max(Date.parse(`${state.dataMin}T00:00:00Z`), now - CLOUD_MAX_DAYS_BACK * DAY_MS);
+  const end = Math.min(Date.parse(`${state.dataEnd}T00:00:00Z`), now + CLOUD_MAX_DAYS_AHEAD * DAY_MS);
+  const [past, future] = await Promise.allSettled([
+    openMeteo(OPEN_METEO_ARCHIVE_URL, points, start, now, signal),
+    openMeteo(OPEN_METEO_URL, points, now, end, signal),
+  ]);
+  if (future.status === "rejected") throw future.reason;
+  if (past.status === "rejected") return future.value;
+  const hours = new Map();
+  const add = (series, keep) => series.times.forEach((t, k) => {
+    if (keep(t)) hours.set(t, series.values.map((v) => v[k]));
+  });
+  add(future.value, (t) => t > now);
+  add(past.value, (t) => t <= now);
+  const times = [...hours.keys()].sort((a, b) => a - b);
+  return { times, values: points.map((_, i) => times.map((t) => hours.get(t)[i])) };
+}
+
+async function fetchObservedClouds(signal) {
+  const product = DRCS_PRODUCTS.find((p) => p.key === "DSWX-HLS");
+  const t0 = Date.parse(`${state.dataMin}T00:00:00Z`);
+  const { granules } = await fetchGranules(product, t0, Date.now(), signal);
+  return granules.filter((g) => g.cloud != null && g.platform);
+}
+
+function forecastFor(r) {
+  const m = cloud.model;
+  if (!m) return null;
+  let idx = cloud.points.map((_, i) => i);
+  if (state.aoi.type !== "Point") {
+    const inside = idx.filter((i) => {
+      try { return turf.booleanPointInPolygon(cloud.points[i], r.geojson); } catch { return false; }
+    });
+    if (inside.length) idx = inside;
+  }
+  const t = r.begin.getTime();
+  const half = (r.estimated ? CLOUD_ESTIMATE_WINDOW_H : 0.5) * HOUR_MS;
+  const hours = m.times.flatMap((x, k) => (Math.abs(x - t) <= half ? [k] : []));
+  const vals = idx.flatMap((i) => hours.map((k) => m.values[i][k])).filter((v) => v != null);
+  if (!vals.length) return null;
+  return { kind: "forecast", pct: vals.reduce((a, b) => a + b, 0) / vals.length, n: idx.length };
+}
+
+function observedFor(r) {
+  if (!cloud.granules) return null;
+  const t = r.begin.getTime();
+  const window = r.estimated ? CLOUD_ESTIMATE_WINDOW_H * HOUR_MS : HLS_MATCH_MS;
+  const hits = cloud.granules.filter((g) => {
+    if (g.platform !== r.platform || Math.abs(g.acquired - t) > window) return false;
+    try { return turf.booleanIntersects(state.aoi, g.geometry); } catch { return false; }
+  });
+  if (!hits.length) return null;
+  return { kind: "observed", pct: hits.reduce((a, g) => a + g.cloud, 0) / hits.length, n: hits.length };
+}
+
+function cloudFor(r) {
+  if (!cloud.active || cloud.controller || !OPTICAL.has(r.sensor)) return null;
+  if (cloud.cache.has(r)) return cloud.cache.get(r);
+  const c = r.begin.getTime() <= Date.now() ? observedFor(r) ?? forecastFor(r) : forecastFor(r);
+  cloud.cache.set(r, c);
+  return c;
+}
+
+const clearCoverage = (r, c) => (coverageOf(r) * (100 - c.pct)) / 100;
+// CMR cloud_cover also counts cloud shadow and cloud-adjacent pixels, so it runs higher than the CLI's cloud-only figure.
+const cloudLabel = (c) => (c.kind === "observed" ? "Observed cloud + shadow" : "Cloud forecast");
+const cloudSource = (c) => (c.kind === "observed"
+  ? `OPERA DSWx-HLS, ${c.n} tile${c.n > 1 ? "s" : ""}`
+  : `Open-Meteo, ${c.n} point${c.n > 1 ? "s" : ""}`);
+
+function cloudFields(r) {
+  const c = cloudFor(r);
+  if (!c) return [];
+  return [
+    [c.kind === "observed" ? "observed cloud + shadow" : "cloud forecast", `${c.pct.toFixed(0)}% (${cloudSource(c)})`],
+    ["clear coverage", `~${clearCoverage(r, c).toFixed(0)}% of AOI`],
+  ];
+}
+
+async function loadClouds() {
+  const controller = new AbortController();
+  cloud.controller = controller;
+  cloud.aoi = state.aoi;
+  cloud.points = cloudSamplePoints();
+  cloud.errors = [];
+  cloudMessage("Loading cloud data…");
+  const [model, granules] = await Promise.allSettled([
+    fetchCloudModel(cloud.points, controller.signal),
+    fetchObservedClouds(controller.signal),
+  ]);
+  if (controller.signal.aborted) return;
+  cloud.controller = null;
+  cloud.model = model.status === "fulfilled" ? model.value : null;
+  cloud.granules = granules.status === "fulfilled" ? granules.value : null;
+  if (!cloud.model) cloud.errors.push(`Forecast unavailable: ${model.reason?.message || "network error"}.`);
+  if (!cloud.granules) cloud.errors.push(`Observed clouds unavailable: ${granules.reason?.message || "network error"}.`);
+  cloud.cache = new Map();
+  render();
+}
+
+function syncClouds(rows) {
+  const optical = rows.filter((r) => OPTICAL.has(r.sensor));
+  cloudToggle.hidden = !state.aoi || !optical.length;
+  cloudToggle.classList.toggle("active", cloud.active);
+  cloudToggle.setAttribute("aria-pressed", String(cloud.active));
+  const on = cloud.active && !cloudToggle.hidden;
+  document.querySelectorAll(".cloud-key").forEach((el) => { el.hidden = !on; });
+  document.getElementById("optical-key").textContent = on ? "optical, before clouds" : "optical (clouds may reduce usable coverage)";
+  if (!on) return cloudMessage("");
+  if (cloud.controller) return;
+  if (cloud.aoi !== state.aoi) return void loadClouds();
+  const missing = optical.filter((r) => !cloudFor(r)).length;
+  const bits = [...cloud.errors];
+  if (missing) bits.push(`No cloud data for ${missing} optical pass${missing > 1 ? "es" : ""}.`);
+  cloudMessage(bits.join(" "), cloud.errors.length > 0);
+}
+
+function resetClouds() {
+  cloud.controller?.abort();
+  Object.assign(cloud, { controller: null, aoi: null, points: [], model: null, granules: null, errors: [], active: false });
+  cloud.cache = new Map();
+  cloudMessage("");
+}
+
+cloudToggle.addEventListener("click", () => {
+  cloud.active = !cloud.active;
   render();
 });
 

@@ -188,8 +188,13 @@ def fetch_hls_granule_links(granule_id: str) -> list | None:
         return None
 
 
-def describe_cloud_cover(cover_percent: float) -> str:
-    """Return a short description string for a given cloud cover %."""
+def describe_cloud_cover(
+    cover_percent: float, cloud_shadow_percent: float | None = None
+) -> str:
+    """Return a short description string for a given cloud cover %.
+
+    The wording follows the cloud-only %; the cloud + shadow % is appended.
+    """
     if cover_percent > 75:
         description = "mostly cloudy"
     elif cover_percent > 50:
@@ -197,9 +202,14 @@ def describe_cloud_cover(cover_percent: float) -> str:
     else:
         description = "mostly clear"
 
+    shadow = (
+        f" (cloud + shadow: {cloud_shadow_percent:.2f}%)"
+        if cloud_shadow_percent is not None
+        else ""
+    )
     return (
         f"-> Based on OPERA HLS CLOUD layer, the scene is "
-        f"{description}: {cover_percent:.2f}%"
+        f"{description}: {cover_percent:.2f}%{shadow}"
     )
 
 
@@ -239,6 +249,7 @@ def export_opera_products(
         "Start Time",
         "End Time",
         "CLOUD PERC (%)",
+        "CLOUD+SHADOW PERC (%)",
         "Download URL WTR",
         "Download URL BWTR",
         "Download URL CONF",
@@ -288,6 +299,7 @@ def export_opera_products(
             geometries = list(gdf.geometry)
 
         overall_cloudy_area = 0.0
+        overall_shadow_area = 0.0
         overall_area = 0.0
 
         for idx, item in enumerate(results):
@@ -348,13 +360,15 @@ def export_opera_products(
 
             cloud_layer_url = urls["cloud"]
             cloud_cover_percent: float | str = "N/A"
+            cloud_shadow_percent: float | str = "N/A"
             area = 0.0
 
             if compute_cloudiness and cloud_layer_url and cloud_layer_url != "N/A":
                 result = get_cloudiness(cloud_layer_url)
                 if result is not None:
-                    cloud_cover_percent, area = result
+                    cloud_cover_percent, area, cloud_shadow_percent = result
                     overall_cloudy_area += area * cloud_cover_percent / 100.0
+                    overall_shadow_area += area * cloud_shadow_percent / 100.0
                     overall_area += area
 
             # Write base data row
@@ -364,6 +378,7 @@ def export_opera_products(
                 start_time,
                 end_time,
                 cloud_cover_percent,
+                cloud_shadow_percent,
                 urls["water"],
                 urls["bwater"],
                 urls["water_conf"],
@@ -491,7 +506,10 @@ def export_opera_products(
 
         if compute_cloudiness and overall_area > 0:
             overall_cloud_cover_percent = 100.0 * (overall_cloudy_area / overall_area)
-            cover_description = describe_cloud_cover(overall_cloud_cover_percent)
+            overall_shadow_percent = 100.0 * (overall_shadow_area / overall_area)
+            cover_description = describe_cloud_cover(
+                overall_cloud_cover_percent, overall_shadow_percent
+            )
 
     # Auto-adjust column widths
     for column in ws.columns:

@@ -26,6 +26,9 @@ adapter = HTTPAdapter(pool_connections=4, pool_maxsize=4)
 SESSION.mount("https://", adapter)
 
 CLOUD_RASTER_TIMEOUT = (10, 120)
+SHADOW_BIT = 1
+CLOUD_BIT = 4
+ADJACENT_BIT = 8
 
 
 def chunks(seq, size):
@@ -65,7 +68,13 @@ def api_limit_reached() -> bool:
 
 
 def get_cloudiness(url):
-    """Download a CLOUD*.tif file and calculate cloud pixel percentage."""
+    """Download a DSWx-HLS CLOUD*.tif and return its cloud statistics.
+
+    Returns ``(cloud_percent, area_km2, cloud_shadow_percent)`` or None.
+    ``cloud_percent`` counts the cloud bit only; ``cloud_shadow_percent``
+    also counts cloud shadow and cloud-adjacent pixels, which is closer to
+    CMR's ``cloud_cover`` for the same granule.
+    """
     cloud_values = {4, 5, 6, 7, 12, 13, 14, 15}
     exclude_values = {255}
 
@@ -91,7 +100,7 @@ def get_cloudiness(url):
         with rasterio.open(tmp_path) as src:
             band = src.read(1)
 
-        # Create mask of valid pixels (exclude 255, 8)
+        # Only 255 (no data) is invalid; shadow-only (1) or adjacent-only (8) pixels count as clear.
         valid_mask = ~np.isin(band, list(exclude_values))
         if not np.any(valid_mask):
             return None
@@ -101,10 +110,19 @@ def get_cloudiness(url):
         cloud_affected_pixels = np.count_nonzero(cloud_mask & valid_mask)
         total_valid_pixels = np.count_nonzero(valid_mask)
 
+        # Bits: 1 = cloud shadow, 4 = cloud, 8 = adjacent to cloud/shadow (2 = snow/ice is left out).
+        shadow_mask = (band & (CLOUD_BIT | SHADOW_BIT | ADJACENT_BIT)) > 0
+        shadow_affected_pixels = np.count_nonzero(shadow_mask & valid_mask)
+
         area_km2 = 0.03 * 0.03 * total_valid_pixels
         cloud_percent = (cloud_affected_pixels / total_valid_pixels) * 100
+        cloud_shadow_percent = (shadow_affected_pixels / total_valid_pixels) * 100
 
-        return round(cloud_percent, 2), round(area_km2, 2)
+        return (
+            round(cloud_percent, 2),
+            round(area_km2, 2),
+            round(cloud_shadow_percent, 2),
+        )
 
     except Exception as e:  # noqa: BLE001
         LOGGER.error("Error processing %s: %s", url, e)

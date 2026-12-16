@@ -132,12 +132,15 @@ def test_export_opera_products_writes_workbook_and_skips_cloudiness_when_disable
         sheet = workbook["OPERA Metadata"]
         assert sheet["A1"].value == "Dataset"
         assert sheet["B2"].value == "granule-1"
-        assert sheet["F2"].value == "https://example.com/file_B01_WTR.tif"
+        assert sheet["E1"].value == "CLOUD PERC (%)"
+        assert sheet["F1"].value == "CLOUD+SHADOW PERC (%)"
+        assert sheet["G2"].value == "https://example.com/file_B01_WTR.tif"
     else:
         payload = json.loads(output_file.read_text(encoding="utf-8"))
         assert payload[0][0] == "Dataset"
         assert payload[1][1] == "granule-1"
-        assert payload[1][5] == "https://example.com/file_B01_WTR.tif"
+        assert payload[0][5] == "CLOUD+SHADOW PERC (%)"
+        assert payload[1][6] == "https://example.com/file_B01_WTR.tif"
 
 
 @patch("next_pass.opera_products.earthaccess.search_data")
@@ -208,12 +211,12 @@ def test_export_hls_band_mapping_and_input_granules(mock_fetch_links, tmp_path):
     rows = _read_metadata_rows(tmp_path / "opera_products_metadata.xlsx")
 
     # Row 2 is S30 (B8A for NIR)
-    assert rows[1][17] == "https://fake/B04.tif"  # Red
-    assert rows[1][20] == "https://fake/B8A.tif"  # NIR
-    assert rows[1][21] == "https://fake/Fmask.tif"
+    assert rows[1][18] == "https://fake/B04.tif"  # Red
+    assert rows[1][21] == "https://fake/B8A.tif"  # NIR
+    assert rows[1][22] == "https://fake/Fmask.tif"
 
     # Row 3 is L30 (B05 for NIR)
-    assert rows[2][20] == "https://fake/B05.tif"  # NIR for Landsat
+    assert rows[2][21] == "https://fake/B05.tif"  # NIR for Landsat
 
 
 @patch("next_pass.opera_products.earthaccess.search_data")
@@ -259,5 +262,40 @@ def test_export_hls_fallback_cmr_search(mock_cmr_search, tmp_path):
 
     # Verify the fallback successfully mapped the data
     rows = _read_metadata_rows(tmp_path / "opera_products_metadata.xlsx")
-    assert rows[1][16] == "HLS.S30.T11SLT.123"  # Extracted fallback ID
-    assert rows[1][17] == "https://fallback/B04.tif"
+    assert rows[1][17] == "HLS.S30.T11SLT.123"  # Extracted fallback ID
+    assert rows[1][18] == "https://fallback/B04.tif"
+
+
+def test_describe_cloud_cover_appends_cloud_shadow_without_changing_wording():
+    text = opera_products.describe_cloud_cover(18.4, 42.1)
+
+    assert "mostly clear: 18.40%" in text
+    assert text.endswith("(cloud + shadow: 42.10%)")
+    assert "cloud + shadow" not in opera_products.describe_cloud_cover(18.4)
+
+
+def test_export_opera_products_writes_cloud_and_cloud_shadow_columns(
+    monkeypatch, tmp_path
+):
+    results_dict = {
+        "OPERA_L3_DSWX-HLS_V1": {
+            "results": [
+                {
+                    "umm": {
+                        "GranuleUR": "granule-1",
+                        "RelatedUrls": [{"URL": "https://example.com/file_CLOUD.tif"}],
+                    }
+                }
+            ],
+            "gdf": None,
+        }
+    }
+    monkeypatch.setattr(
+        opera_products, "get_cloudiness", lambda url: (19.29, 7778.78, 43.9)
+    )
+
+    opera_products.export_opera_products(results_dict, tmp_path)
+
+    rows = _read_metadata_rows(tmp_path / "opera_products_metadata.xlsx")
+    assert rows[0][4:6] == ["CLOUD PERC (%)", "CLOUD+SHADOW PERC (%)"]
+    assert rows[1][4:6] == [19.29, 43.9]

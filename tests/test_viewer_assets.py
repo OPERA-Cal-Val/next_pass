@@ -46,3 +46,12 @@ def test_viewer_serves_station_list_next_to_schedule(tmp_path):
         assert urllib.request.urlopen(url).read() == b'{"stations": []}'
     finally:
         server.shutdown()
+
+
+def test_cloud_overlay_is_limited_to_optical_passes():
+    source = VIEWER_HTML.read_text(encoding="utf-8")
+
+    assert "const c = optical ? cloudFor(r) : null;" in source
+    assert "!OPTICAL.has(r.sensor)) return null;" in source
+    assert "archive-api.open-meteo.com/v1/archive" in source
+    assert 'parts.push("cloud=1")' in source
